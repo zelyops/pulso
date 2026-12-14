@@ -2,7 +2,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.db import Base
@@ -72,6 +72,8 @@ class Check(Base):
     status_code: Mapped[int | None] = mapped_column(Integer)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
+    # Redis Stream id of the event this check came from. Unique, so a redelivered event is never saved twice
+    event_id: Mapped[str | None] = mapped_column(String(32), unique=True)
 
     monitor: Mapped[Monitor] = relationship(back_populates="checks")
 
@@ -91,3 +93,17 @@ class Incident(Base):
     ai_summary_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     monitor: Mapped[Monitor] = relationship(back_populates="incidents")
+
+
+class Anomaly(Base):
+    """A latency far above the monitor's recent normal, while the site was still up."""
+
+    __tablename__ = "anomalies"
+    __table_args__ = (Index("ix_anomalies_monitor_time", "monitor_id", "detected_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    monitor_id: Mapped[int] = mapped_column(ForeignKey("monitors.id", ondelete="CASCADE"))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    baseline_ms: Mapped[int] = mapped_column(Integer)  # mean of the recent window
+    z_score: Mapped[float] = mapped_column(Float)

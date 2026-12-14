@@ -139,6 +139,11 @@ label { display: block; font-size: .78rem; font-weight: 600; text-transform: upp
 .panel-title { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 18px 0 0; }
 @media (max-width: 820px) { .mini-stats { grid-template-columns: repeat(2, 1fr); } }
 
+.panel-note { font-size: .82rem; margin: 4px 0 0; }
+.anomalies { list-style: none; margin: 6px 0 0; padding: 0; }
+.anomalies li { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: .85rem; }
+.anomaly-value { color: var(--down); font-weight: 700; }
+
 /* ---------- Incident history ---------- */
 .table tr.incidents-row td { background: var(--surface); padding: 6px 12px 14px; }
 .table tr.incidents-row:hover td { background: var(--surface); }

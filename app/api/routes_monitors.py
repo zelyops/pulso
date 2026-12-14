@@ -4,11 +4,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.analytics import monitor_analytics
-from api.schemas import AnalyticsOut, IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
+from api.schemas import AnalyticsOut, AnomalyOut, IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
 from api.security import get_current_user
 from api.stats import last_error, monitor_stats
 from core.db import get_db
-from core.models import Incident, Monitor, MonitorStatus, User
+from core.models import Anomaly, Incident, Monitor, MonitorStatus, User
 from core.plans import limits_for
 from worker.diagnosis import hint_for
 
@@ -109,3 +109,14 @@ def get_analytics(
     if days > history:
         raise HTTPException(UPGRADE, f"Your plan keeps {history} days of history. Upgrade to Pro.")
     return AnalyticsOut.model_validate(monitor_analytics(db, monitor.id, days))
+
+
+@router.get("/{monitor_id}/anomalies", response_model=list[AnomalyOut])
+def list_anomalies(
+    monitor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[Anomaly]:
+    """Latest latency anomalies of one of your monitors, newest first."""
+    monitor = get_own_monitor(monitor_id, user, db)
+    return db.scalars(
+        select(Anomaly).where(Anomaly.monitor_id == monitor.id).order_by(Anomaly.detected_at.desc()).limit(10)
+    ).all()

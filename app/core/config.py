@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     database_url: str  # e.g. postgresql+psycopg://pulso:password@db:5432/pulso
     secret_key: str  # signs session cookies; never commit it
     environment: str = "dev"  # dev | prod
+    redis_url: str = "redis://localhost:6379/0"  # event stream between the checker and its consumers
     log_format: str = ""  # json | text; empty = json in prod, text in dev
 
     # Email alerts. If smtp_host is empty, alerts are only logged.

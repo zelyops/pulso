@@ -10,6 +10,7 @@ x-app-env: &app-env
   ALERT_FROM: ${ALERT_FROM:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+  REDIS_URL: redis://redis:6379/0
 
 services:
   db:
@@ -22,6 +23,18 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # appendonly: events survive a Redis restart. maxmemory: a hard cap so it never eats the VM's RAM
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 10
     restart: unless-stopped
@@ -42,6 +55,7 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Checker: checks the URLs and publishes one event per check to Redis Streams
   worker:
     build: ./app
     command: ["python", "-m", "worker.main"]
@@ -49,6 +63,32 @@ services:
     depends_on:
       # Waits until the API is healthy, so the migrations have already created the tables
       api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Consumer group "recorders": saves checks, opens/closes incidents, sends alerts
+  recorder:
+    build: ./app
+    command: ["python", "-m", "worker.recorder"]
+    environment: *app-env
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Consumer group "anomaly-detectors": flags unusually high latency
+  anomaly:
+    build: ./app
+    command: ["python", "-m", "worker.anomaly"]
+    environment: *app-env
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 
@@ -66,3 +106,4 @@ services:
 
 volumes:
   db_data:
+  redis_data:

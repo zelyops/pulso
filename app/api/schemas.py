@@ -101,3 +101,11 @@ class AnalyticsOut(BaseModel):
     sla_target_pct: float
     sla_breach_days: int
     daily: list[DailyStatsOut]
+
+
+class AnomalyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    detected_at: datetime
+    latency_ms: int
+    baseline_ms: int
+    z_score: float

@@ -54,3 +54,33 @@ def db(db_engine):
         with Session(bind=conn, join_transaction_mode="create_savepoint") as session:
             yield session
         transaction.rollback()
+
+
+# --- Integration tests against a real Redis ------------------------------------------------
+# They use logical database 15, flushed before and after each test, never the app's database 0.
+@pytest.fixture
+def redis_url():
+    import redis as redis_sync
+
+    url = os.environ.get("REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0] + "/15"
+    client = redis_sync.from_url(url)
+    try:
+        client.ping()
+    except Exception as exc:
+        pytest.skip(f"Redis not reachable: {type(exc).__name__}")
+    client.flushdb()
+    yield url
+    client.flushdb()
+    client.close()
+
+
+@pytest.fixture
+def use_test_db(db, monkeypatch):
+    """Makes code that opens its own SessionLocal() use the test session instead."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def session_factory():
+        yield db
+
+    return lambda module: monkeypatch.setattr(module, "SessionLocal", session_factory)

@@ -10,6 +10,7 @@ All commands run on the server, in `~/pulso`, unless stated otherwise.
 - [2. Reading the logs](#2-reading-the-logs)
 - [3. The site does not load](#3-the-site-does-not-load)
 - [4. Monitors are not being checked](#4-monitors-are-not-being-checked)
+- [4b. Events are piling up in Redis](#4b-events-are-piling-up-in-redis)
 - [5. Alert emails are not sent](#5-alert-emails-are-not-sent)
 - [6. AI summaries are missing](#6-ai-summaries-are-missing)
 - [7. Disk is full or the database is slow](#7-disk-is-full-or-the-database-is-slow)
@@ -34,7 +35,7 @@ df -h /                                        # disk space
 
 | Public `/health` | Local `/health` | Layer at fault | Go to |
 | --- | --- | --- | --- |
-| `{"status":"ok","db":"up"}` | ok | Not the API. Probably the worker or email | [4](#4-monitors-are-not-being-checked), [5](#5-alert-emails-are-not-sent) |
+| `{"status":"ok","db":"up"}` | ok | Not the API. Probably the workers, Redis or email | [4](#4-monitors-are-not-being-checked), [5](#5-alert-emails-are-not-sent) |
 | Cloudflare error page (1033, 502, 530) | ok | Cloudflare Tunnel | [3](#3-the-site-does-not-load) |
 | Error | `"db":"down"` (503) | Database | [7](#7-disk-is-full-or-the-database-is-slow) |
 | Error | no answer | API container | [3](#3-the-site-does-not-load) |
@@ -43,24 +44,30 @@ df -h /                                        # disk space
 
 In production every log line is one JSON object (`ENVIRONMENT=prod`). Each line has `ts`, `level`, `logger`, `msg`, and usually an `event` field to filter on. Install `jq` once: `sudo apt install -y jq`.
 
+The pipeline has three worker services: **worker** (the checker: checks URLs and publishes events to Redis), **recorder** (saves results, incidents, alerts, AI summaries) and **anomaly** (latency anomalies).
+
 | `event` | Service | Meaning |
 | --- | --- | --- |
 | `request` | api | One HTTP request: `method`, `path`, `status`, `duration_ms`, `request_id` |
 | `tick` | worker | One check round: `checked`, `failed`, `duration_ms` |
-| `monitor_down` / `monitor_recovered` | worker | A monitor changed state (`monitor_id`, `error`, `down_seconds`) |
-| `alert` / `alert_failed` | worker | An alert was sent, or the email failed |
-| `ai_summary_saved` / `ai_summary_failed` | worker | AI summary of a closed incident |
-| `tick_failed` | worker | A whole check round crashed (has `exc` with the traceback) |
+| `tick_failed` | worker | A whole check round crashed, e.g. Redis unreachable (has `exc`) |
 | `cleanup` | worker | Old checks deleted (`deleted_checks`) |
+| `monitor_down` / `monitor_recovered` | recorder | A monitor changed state (`monitor_id`, `error`, `down_seconds`) |
+| `alert` / `alert_failed` | recorder | An alert was sent, or the email failed |
+| `ai_summary_saved` / `ai_summary_failed` | recorder | AI summary of a closed incident |
+| `event_failed` | recorder, anomaly | One event could not be processed; it stays pending and is retried |
+| `event_duplicate` | recorder | A redelivered event was skipped (already saved) |
+| `recorder_failed` / `anomaly_failed` | recorder, anomaly | The consumer loop failed (Redis or database unreachable); it retries every 5 s |
+| `latency_anomaly` | anomaly | Latency far above normal (`latency_ms`, `baseline_ms`, `z_score`) |
 
 Useful queries:
 
 ```bash
 # Everything at WARNING or above, last 2 hours
-docker compose logs --since 2h --no-log-prefix api worker | jq -c 'select(.level != "INFO")'
+docker compose logs --since 2h --no-log-prefix api worker recorder anomaly | jq -c 'select(.level != "INFO")'
 
 # Outages and recoveries
-docker compose logs --since 24h --no-log-prefix worker | jq -c 'select(.event | IN("monitor_down", "monitor_recovered"))'
+docker compose logs --since 24h --no-log-prefix recorder | jq -c 'select(.event | IN("monitor_down", "monitor_recovered"))'
 
 # Server errors and slow requests (over 1 s)
 docker compose logs --since 1h --no-log-prefix api | jq -c 'select(.event == "request" and (.status >= 500 or .duration_ms > 1000))'
@@ -108,12 +115,32 @@ docker compose logs --since 10m --no-log-prefix worker | jq -c 'select(.event | 
 
 **Verify:** a new `tick` line appears within 15 s and *Checked* resets on the dashboard.
 
+## 4b. Events are piling up in Redis
+
+**Symptom:** *Checked* updates, but the status, uptime and incidents do not. The checker is publishing events, but the recorder is not consuming them.
+
+**Check:**
+
+```bash
+docker compose ps recorder anomaly redis
+docker compose exec redis redis-cli XINFO GROUPS pulso:checks   # look at "lag" and "pending" per group
+docker compose logs --since 10m --no-log-prefix recorder | jq -cR 'fromjson? | select(.level != "INFO")'
+```
+
+| What you see | Meaning | Fix |
+| --- | --- | --- |
+| `lag` grows for `recorders` | Events are not being read | `docker compose restart recorder`; if it keeps failing, read its logs |
+| `pending` stays above 0 | Events were read but failed (`event_failed`) | Read `exc` in the logs. They are retried automatically after 1 minute; fix the cause (usually the database) |
+| `redis` not healthy | Redis is down: the checker cannot publish (`tick_failed`) | `docker compose logs redis --tail 30`, then `docker compose --profile prod up -d redis` |
+
+Nothing is lost while the recorder is down: events wait in the stream (it keeps the latest ~100,000, many days at this size) and are processed when it comes back. Redis saves them to disk (append-only file), so they also survive a Redis restart.
+
 ## 5. Alert emails are not sent
 
 **Check:**
 
 ```bash
-docker compose logs --since 24h --no-log-prefix worker | jq -c 'select(.event | IN("alert", "alert_failed"))'
+docker compose logs --since 24h --no-log-prefix recorder | jq -c 'select(.event | IN("alert", "alert_failed"))'
 ```
 
 - **`alert` lines with `"email_enabled": false`:** SMTP is not configured. Fill `SMTP_HOST`, `SMTP_USER` and `SMTP_PASSWORD` in `.env`, then `docker compose --profile prod up -d`.
@@ -126,7 +153,7 @@ docker compose logs --since 24h --no-log-prefix worker | jq -c 'select(.event | 
 Summaries are written only when an incident **closes**, only for **Pro** users, and only if `GEMINI_API_KEY` is set.
 
 ```bash
-docker compose logs --no-log-prefix worker | jq -c 'select(.event | IN("ai_config", "ai_summary_saved", "ai_summary_failed"))'
+docker compose logs --no-log-prefix recorder | jq -c 'select(.event | IN("ai_config", "ai_summary_saved", "ai_summary_failed"))'
 ```
 
 | What you see | Fix |
@@ -183,7 +210,7 @@ Use this only if the production data is lost or corrupted. **It replaces all cur
 1. Test the backup first, without touching production: `./scripts/restore-test.sh`
 2. Stop everything that writes to the database:
    ```bash
-   docker compose stop api worker
+   docker compose stop api worker recorder anomaly
    ```
 3. Download the latest backup:
    ```bash

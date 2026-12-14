@@ -18,16 +18,22 @@ flowchart LR
     subgraph vm[Oracle Cloud VM · Ubuntu 24.04 · Ampere Arm · no inbound ports]
         cfd[cloudflared] -->|HTTP| api[API<br/>FastAPI + web UI]
         api --> db[(PostgreSQL)]
-        worker[Worker<br/>checks + alerts] --> db
+        checker[Checker] -->|XADD check events| redis[(Redis Streams)]
+        redis -->|group: recorders| recorder[Recorder<br/>state, incidents, alerts]
+        redis -->|group: anomaly-detectors| anomaly[Anomaly detector<br/>rolling z-score]
+        recorder --> db
+        anomaly --> db
     end
 
-    worker -->|HTTP checks| sites([Monitored websites])
-    worker -->|SMTP| mail([Email alerts])
+    checker -->|HTTP checks| sites([Monitored websites])
+    recorder -->|SMTP| mail([Email alerts])
+    recorder -->|incident data only| gemini([Gemini API])
     db -.->|daily pg_dump| os[(Oracle Object Storage)]
 ```
 
 - **No inbound ports for the app.** `cloudflared` opens an outbound connection to Cloudflare, so the server's public IP never serves web traffic. Only SSH (port 22) is open, and only to my IP.
-- **Everything runs in Docker Compose:** API, worker, database and tunnel, each with health checks and automatic restarts.
+- **Event-driven:** the checker only checks URLs and publishes one event per check to a Redis Stream. Two consumer groups read it independently: the recorder (saves results, opens and closes incidents, sends alerts) and the anomaly detector. Events are acknowledged only after they are processed, so a crash never loses one, and a redelivered event is never saved twice.
+- **Everything runs in Docker Compose:** API, checker, recorder, anomaly detector, PostgreSQL, Redis and the tunnel, with health checks and automatic restarts.
 - **Infrastructure cost: $0.** Oracle Always Free VM and Object Storage, Cloudflare free plan, free domain.
 
 ## Features
@@ -43,20 +49,24 @@ Limits are enforced by the backend, which returns `402 Payment Required` when a 
 
 ## How outage detection works
 
-1. Every 15 s the worker picks the monitors whose interval has elapsed and checks them in parallel (up to 20 at a time).
+1. Every 15 s the checker picks the monitors whose interval has elapsed, checks them in parallel (up to 20 at a time) and publishes each result to the `pulso:checks` Redis Stream.
 2. A monitor is marked **down only after 2 consecutive failures**, to avoid false alarms from a single network blip.
 3. Going down opens an incident and sends one email; recovering closes it and sends another. No repeated alerts while a site stays down.
-4. Results are saved to the database **before** emails are sent.
+4. The recorder saves each result to PostgreSQL **before** sending any email, then acknowledges the event. If it crashes first, another recorder claims the event after 1 minute; the stream id is a unique key on the `checks` table, so a retried event is never stored twice.
+5. **Rule-based diagnosis:** the cause is classified (DNS failure, connection refused, expired or invalid TLS certificate, timeout, HTTP status) with a suggested next step, shown in the dashboard and the alert email.
+6. **Latency anomalies:** the anomaly detector keeps the last 30 latencies of each monitor in Redis and flags a response 3 standard deviations (and at least 100 ms) above the recent mean, an early warning while the site is still up.
+7. **AI incident summary (Pro):** when an incident closes, Gemini writes a short report from the incident data only (never URLs, emails or secrets). It is labeled as AI-generated, and if the API fails the incident closes normally.
 
 ## Tech stack
 
 | Area | Tools |
 | --- | --- |
 | Backend | Python 3.13, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 17 |
-| Worker | asyncio, httpx, SMTP |
+| Workers | asyncio, httpx, Redis Streams (consumer groups), SMTP, Gemini API |
 | Frontend | HTML, CSS, vanilla JavaScript (light and dark themes) |
 | Infrastructure | Docker Compose, Oracle Cloud (Ampere A1 VM, Object Storage), Cloudflare (DNS, TLS, Tunnel) |
-| Testing | pytest, httpx `MockTransport` |
+| Analytics | SQL view, CTEs, window functions, `percentile_cont` (uptime %, p95 latency, MTTR, SLA breaches) |
+| Testing | pytest, httpx `MockTransport`, integration tests on real PostgreSQL and Redis, GitHub Actions CI |
 
 ## Security
 
@@ -116,7 +126,7 @@ The `prod` profile adds the `cloudflared` service, which only runs in production
 | `app/core/` | Settings, database connection, models and plan limits |
 | `app/api/` | API (FastAPI): auth, monitors, public status |
 | `app/web/` | Frontend: login, dashboard and public status page |
-| `app/worker/` | Background worker: checks URLs, detects outages, sends email alerts |
+| `app/worker/` | Checker (publishes events), recorder (state, incidents, alerts), anomaly detector, AI summaries |
 | `app/tests/` | Unit tests (pytest) |
 | `app/migrations/` | Alembic migrations |
 | `scripts/` | Backup and restore-test scripts |

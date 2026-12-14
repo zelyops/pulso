@@ -134,15 +134,27 @@ function renderAnalytics(a) {
     </div>`;
 }
 
+function renderAnomalies(anomalies) {
+  if (!anomalies.length) return "";
+  const items = anomalies.map((a) => `
+    <li><span class="mono">${new Date(a.detected_at).toLocaleString()}</span>
+      <span class="mono anomaly-value">${a.latency_ms} ms</span>
+      <span class="muted">usual ~${a.baseline_ms} ms · z = ${a.z_score}</span></li>`).join("");
+  return `<h3 class="panel-title">Latency anomalies</h3>
+    <p class="muted panel-note">Responses much slower than this site's recent normal, while it was still up.</p>
+    <ul class="anomalies">${items}</ul>`;
+}
+
 async function loadIncidents(id) {
   try {
-    const [analytics, incidents] = await Promise.all([
+    const [analytics, incidents, anomalies] = await Promise.all([
       api(`/monitors/${id}/analytics`),
       api(`/monitors/${id}/incidents`),
+      api(`/monitors/${id}/anomalies`),
     ]);
     const cell = document.getElementById(`incidents-${id}`);
     if (!cell) return; // the panel was closed while loading
-    cell.innerHTML = renderAnalytics(analytics) + (incidents.length
+    cell.innerHTML = renderAnalytics(analytics) + renderAnomalies(anomalies) + (incidents.length
       ? `<h3 class="panel-title">Incidents</h3><ul class="incidents">${incidents.map(renderIncident).join("")}</ul>`
       : `<p class="muted">No incidents. This monitor has not gone down yet.</p>`);
   } catch (err) {

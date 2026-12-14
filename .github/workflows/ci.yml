@@ -21,6 +21,9 @@ jobs:
       - name: Build the app image
         run: docker compose build api
 
-      # Starts PostgreSQL too: integration tests run against a real database
+      # Integration tests run against a real PostgreSQL (started by the api) and a real Redis
+      - name: Start Redis
+        run: docker compose up -d --wait redis
+
       - name: Run tests
         run: docker compose run --rm api pytest -v -p no:cacheprovider

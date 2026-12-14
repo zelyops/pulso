@@ -168,7 +168,7 @@ docker compose exec db psql -U pulso -d pulso -c "update users set plan='pro';"
 
 Then `PATCH /monitors/{id}` with `{"interval_seconds": 60}`.
 
-**Verify:** `docker compose logs -f worker` shows `[Pulso] ... is DOWN`.
+**Verify:** `docker compose logs -f recorder` shows `[Pulso] ... is DOWN`.
 
 ### Stopping and starting the test site right away does nothing (hit during development)
 
