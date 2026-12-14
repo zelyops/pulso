@@ -12,6 +12,7 @@ from typing import Protocol
 import httpx
 
 from core.config import settings
+from worker.diagnosis import hint_for
 
 log = logging.getLogger("pulso.summary")
 
@@ -49,6 +50,7 @@ def build_prompt(facts: IncidentFacts) -> str:
         f"Resolved (UTC): {facts.resolved_at:%Y-%m-%d %H:%M}\n"
         f"Duration: {facts.duration_seconds} seconds\n"
         f"First error: {facts.cause or 'unknown'}\n"
+        f"Rule-based diagnosis: {hint_for(facts.cause) or 'none'}\n"
         f"Failed checks by error:\n{error_lines}\n"
         f"Latency before the incident: {facts.latency_before_ms or 'unknown'} ms\n"
         f"Latency after recovery: {facts.latency_after_ms or 'unknown'} ms\n"

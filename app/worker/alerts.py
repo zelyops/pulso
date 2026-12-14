@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from email.message import EmailMessage
 
 from core.config import settings
+from worker.diagnosis import hint_for
 
 log = logging.getLogger("pulso.alerts")
 
@@ -26,10 +27,12 @@ class Alert:
     @property
     def body(self) -> str:
         if self.went_down:
+            hint = hint_for(self.reason)
             return (
                 f"Your monitor '{self.monitor_name}' is down.\n\n"
-                f"URL: {self.url}\nReason: {self.reason or 'unknown'}\n\n"
-                "We will email you again when it recovers.\n\n— Pulso"
+                f"URL: {self.url}\nReason: {self.reason or 'unknown'}\n"
+                + (f"What to check: {hint}\n" if hint else "")
+                + "\nWe will email you again when it recovers.\n\n— Pulso"
             )
         return f"Good news: your monitor '{self.monitor_name}' is back up.\n\nURL: {self.url}\n\n— Pulso"
 

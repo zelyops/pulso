@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
 
 from api.schemas import IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
 from api.security import get_current_user
-from api.stats import monitor_stats
+from api.stats import last_error, monitor_stats
 from core.db import get_db
-from core.models import Incident, Monitor, User
+from core.models import Incident, Monitor, MonitorStatus, User
 from core.plans import limits_for
+from worker.diagnosis import hint_for
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
 
@@ -35,7 +36,10 @@ def list_monitors(user: User = Depends(get_current_user), db: Session = Depends(
     result = []
     for m in monitors:
         uptime, latency = monitor_stats(db, m.id)
-        result.append(MonitorOut.model_validate(m).model_copy(update={"uptime_24h": uptime, "last_latency_ms": latency}))
+        error = last_error(db, m.id) if m.status == MonitorStatus.DOWN else None
+        result.append(MonitorOut.model_validate(m).model_copy(update={
+            "uptime_24h": uptime, "last_latency_ms": latency, "last_error": error, "hint": hint_for(error),
+        }))
     return result
 
 
@@ -80,9 +84,10 @@ def delete_monitor(monitor_id: int, user: User = Depends(get_current_user), db: 
 @router.get("/{monitor_id}/incidents", response_model=list[IncidentOut])
 def list_incidents(
     monitor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
-) -> list[Incident]:
+) -> list[IncidentOut]:
     """Latest incidents of one of your monitors, newest first."""
     monitor = get_own_monitor(monitor_id, user, db)
-    return db.scalars(
+    incidents = db.scalars(
         select(Incident).where(Incident.monitor_id == monitor.id).order_by(Incident.started_at.desc()).limit(20)
     ).all()
+    return [IncidentOut.model_validate(i).model_copy(update={"hint": hint_for(i.cause)}) for i in incidents]

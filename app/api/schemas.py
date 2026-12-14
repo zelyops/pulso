@@ -52,6 +52,8 @@ class MonitorOut(BaseModel):
     last_checked_at: datetime | None
     uptime_24h: float | None = None  # filled in by the list endpoint
     last_latency_ms: int | None = None
+    last_error: str | None = None  # only while down: why the latest check failed
+    hint: str | None = None  # suggested next step for last_error
 
 
 class PublicMonitor(BaseModel):
@@ -73,5 +75,6 @@ class IncidentOut(BaseModel):
     started_at: datetime
     resolved_at: datetime | None
     cause: str | None
+    hint: str | None = None  # suggested next step for cause (rule-based, not AI)
     ai_summary: str | None  # written by an AI model; the UI must label it as AI-generated
     ai_summary_at: datetime | None

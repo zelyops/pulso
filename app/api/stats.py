@@ -23,3 +23,10 @@ def monitor_stats(db: Session, monitor_id: int) -> tuple[float | None, int | Non
         .limit(1)
     )
     return uptime, last_latency
+
+
+def last_error(db: Session, monitor_id: int) -> str | None:
+    """Error of the most recent check (None if it succeeded)."""
+    return db.scalar(
+        select(Check.error).where(Check.monitor_id == monitor_id).order_by(Check.checked_at.desc()).limit(1)
+    )
