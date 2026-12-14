@@ -3,11 +3,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from api.schemas import MonitorIn, MonitorOut, MonitorUpdate
+from api.schemas import IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
 from api.security import get_current_user
 from api.stats import monitor_stats
 from core.db import get_db
-from core.models import Monitor, User
+from core.models import Incident, Monitor, User
 from core.plans import limits_for
 
 router = APIRouter(prefix="/monitors", tags=["monitors"])
@@ -75,3 +75,14 @@ def update_monitor(
 def delete_monitor(monitor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> None:
     db.delete(get_own_monitor(monitor_id, user, db))
     db.commit()
+
+
+@router.get("/{monitor_id}/incidents", response_model=list[IncidentOut])
+def list_incidents(
+    monitor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[Incident]:
+    """Latest incidents of one of your monitors, newest first."""
+    monitor = get_own_monitor(monitor_id, user, db)
+    return db.scalars(
+        select(Incident).where(Incident.monitor_id == monitor.id).order_by(Incident.started_at.desc()).limit(20)
+    ).all()

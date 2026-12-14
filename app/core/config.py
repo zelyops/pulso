@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     alert_from: str = ""  # sender address shown in the email
 
+    # AI incident summaries (Pro plan). If gemini_api_key is empty, summaries are skipped.
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
+
     @property
     def email_enabled(self) -> bool:
         return bool(self.smtp_host and self.smtp_user and self.smtp_password)

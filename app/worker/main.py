@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from core.db import SessionLocal
 from core.models import Check, Incident, Monitor, User
-from core.plans import PLAN_LIMITS
+from core.plans import PLAN_LIMITS, limits_for
 from worker.alerts import Alert, send_alert
 from worker.checker import CheckResult, check_url
 from worker.state import Transition, next_state
+from worker.summary import IncidentFacts, SummaryProvider, provider_from_settings, summarize_incident
 
 TICK_SECONDS = 15  # how often we look for due monitors
 MAX_CONCURRENT_CHECKS = 20  # limits simultaneous HTTP requests
@@ -65,8 +66,60 @@ def record_result(db: Session, monitor: Monitor, result: CheckResult) -> Alert |
         )
         if open_incident:
             open_incident.resolved_at = now()
-        return Alert(monitor.user.email, monitor.name, monitor.url, went_down=False)
+        return Alert(
+            monitor.user.email, monitor.name, monitor.url, went_down=False,
+            incident_id=open_incident.id if open_incident else None,
+        )
     return None
+
+
+def incident_facts(db: Session, incident: Incident) -> IncidentFacts:
+    """Collects the data the AI may see. Built from the database only, never from user secrets."""
+    monitor = incident.monitor
+    # The first failed check happens before the incident opens (2 failures are needed)
+    window_start = incident.started_at - timedelta(seconds=2 * monitor.interval_seconds)
+    failed_errors = db.scalars(
+        select(Check.error).where(
+            Check.monitor_id == monitor.id, Check.ok.is_(False),
+            Check.checked_at >= window_start, Check.checked_at <= incident.resolved_at,
+        )
+    ).all()
+
+    def ok_latency(*conditions, newest: bool) -> int | None:
+        order = Check.checked_at.desc() if newest else Check.checked_at.asc()
+        return db.scalar(
+            select(Check.latency_ms).where(Check.monitor_id == monitor.id, Check.ok.is_(True), *conditions)
+            .order_by(order).limit(1)
+        )
+
+    return IncidentFacts(
+        monitor_name=monitor.name,
+        started_at=incident.started_at,
+        resolved_at=incident.resolved_at,
+        cause=incident.cause,
+        failed_errors=[e or "unknown" for e in failed_errors],
+        latency_before_ms=ok_latency(Check.checked_at < window_start, newest=True),
+        latency_after_ms=ok_latency(newest=True),  # the recovery check is the newest successful one
+    )
+
+
+async def add_ai_summary(provider: SummaryProvider, incident_id: int) -> None:
+    """Writes the AI summary of a closed incident, only for plans that include it."""
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id)
+        if incident is None or incident.resolved_at is None:
+            return
+        if not limits_for(incident.monitor.user.plan).ai_incident_summary:
+            return
+        facts = incident_facts(db, incident)
+    summary = await summarize_incident(provider, facts)  # no DB session open while waiting on the API
+    if summary is None:
+        return
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id)
+        incident.ai_summary, incident.ai_summary_at = summary, now()
+        db.commit()
+    log.info("AI summary saved for incident %d", incident_id)
 
 
 def cleanup_old_checks(db: Session) -> None:
@@ -79,7 +132,9 @@ def cleanup_old_checks(db: Session) -> None:
     log.info("Old checks cleaned up")
 
 
-async def run_tick(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> None:
+async def run_tick(
+    client: httpx.AsyncClient, semaphore: asyncio.Semaphore, provider: SummaryProvider | None = None
+) -> None:
     with SessionLocal() as db:
         monitors = due_monitors(db)
         if not monitors:
@@ -98,6 +153,8 @@ async def run_tick(client: httpx.AsyncClient, semaphore: asyncio.Semaphore) -> N
     for alert in filter(None, alerts):
         # SMTP is blocking, so it runs in a thread to keep the event loop free
         await asyncio.to_thread(send_alert, alert)
+        if provider and alert.incident_id:
+            await add_ai_summary(provider, alert.incident_id)
 
 
 async def main() -> None:
@@ -105,10 +162,12 @@ async def main() -> None:
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHECKS)
     last_cleanup = now() - CLEANUP_EVERY
     headers = {"User-Agent": "PulsoMonitor/0.1"}
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with httpx.AsyncClient(headers=headers) as client, httpx.AsyncClient() as ai_client:
+        provider = provider_from_settings(ai_client)
+        log.info("AI incident summaries %s", "enabled" if provider else "disabled (no GEMINI_API_KEY)")
         while True:
             try:
-                await run_tick(client, semaphore)
+                await run_tick(client, semaphore, provider)
                 if now() - last_cleanup >= CLEANUP_EVERY:
                     with SessionLocal() as db:
                         cleanup_old_checks(db)

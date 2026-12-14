@@ -1,0 +1,357 @@
+diff --git a/app/api/routes_monitors.py b/app/api/routes_monitors.py
+index 5ac5d76..a82ae27 100644
+--- a/app/api/routes_monitors.py
++++ b/app/api/routes_monitors.py
+@@ -5,10 +5,11 @@ from sqlalchemy.orm import Session
+ 
+ from api.schemas import IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
+ from api.security import get_current_user
+-from api.stats import monitor_stats
++from api.stats import last_error, monitor_stats
+ from core.db import get_db
+-from core.models import Incident, Monitor, User
++from core.models import Incident, Monitor, MonitorStatus, User
+ from core.plans import limits_for
++from worker.diagnosis import hint_for
+ 
+ router = APIRouter(prefix="/monitors", tags=["monitors"])
+ 
+@@ -35,7 +36,10 @@ def list_monitors(user: User = Depends(get_current_user), db: Session = Depends(
+     result = []
+     for m in monitors:
+         uptime, latency = monitor_stats(db, m.id)
+-        result.append(MonitorOut.model_validate(m).model_copy(update={"uptime_24h": uptime, "last_latency_ms": latency}))
++        error = last_error(db, m.id) if m.status == MonitorStatus.DOWN else None
++        result.append(MonitorOut.model_validate(m).model_copy(update={
++            "uptime_24h": uptime, "last_latency_ms": latency, "last_error": error, "hint": hint_for(error),
++        }))
+     return result
+ 
+ 
+@@ -80,9 +84,10 @@ def delete_monitor(monitor_id: int, user: User = Depends(get_current_user), db:
+ @router.get("/{monitor_id}/incidents", response_model=list[IncidentOut])
+ def list_incidents(
+     monitor_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+-) -> list[Incident]:
++) -> list[IncidentOut]:
+     """Latest incidents of one of your monitors, newest first."""
+     monitor = get_own_monitor(monitor_id, user, db)
+-    return db.scalars(
++    incidents = db.scalars(
+         select(Incident).where(Incident.monitor_id == monitor.id).order_by(Incident.started_at.desc()).limit(20)
+     ).all()
++    return [IncidentOut.model_validate(i).model_copy(update={"hint": hint_for(i.cause)}) for i in incidents]
+diff --git a/app/api/schemas.py b/app/api/schemas.py
+index 481ca39..5543da1 100644
+--- a/app/api/schemas.py
++++ b/app/api/schemas.py
+@@ -52,6 +52,8 @@ class MonitorOut(BaseModel):
+     last_checked_at: datetime | None
+     uptime_24h: float | None = None  # filled in by the list endpoint
+     last_latency_ms: int | None = None
++    last_error: str | None = None  # only while down: why the latest check failed
++    hint: str | None = None  # suggested next step for last_error
+ 
+ 
+ class PublicMonitor(BaseModel):
+@@ -73,5 +75,6 @@ class IncidentOut(BaseModel):
+     started_at: datetime
+     resolved_at: datetime | None
+     cause: str | None
++    hint: str | None = None  # suggested next step for cause (rule-based, not AI)
+     ai_summary: str | None  # written by an AI model; the UI must label it as AI-generated
+     ai_summary_at: datetime | None
+diff --git a/app/api/stats.py b/app/api/stats.py
+index ed68b30..a12ca67 100644
+--- a/app/api/stats.py
++++ b/app/api/stats.py
+@@ -23,3 +23,10 @@ def monitor_stats(db: Session, monitor_id: int) -> tuple[float | None, int | Non
+         .limit(1)
+     )
+     return uptime, last_latency
++
++
++def last_error(db: Session, monitor_id: int) -> str | None:
++    """Error of the most recent check (None if it succeeded)."""
++    return db.scalar(
++        select(Check.error).where(Check.monitor_id == monitor_id).order_by(Check.checked_at.desc()).limit(1)
++    )
+diff --git a/app/tests/test_checker.py b/app/tests/test_checker.py
+index f4a6b1b..303edd2 100644
+--- a/app/tests/test_checker.py
++++ b/app/tests/test_checker.py
+@@ -1,8 +1,11 @@
+ """Tests for the HTTP checker, using a fake transport (no real network)."""
+ import asyncio
++import socket
++import ssl
+ 
+ import httpx
+ 
++from worker import checker
+ from worker.checker import check_url
+ 
+ 
+@@ -28,11 +31,44 @@ def test_404_is_down():
+     assert not run_check(lambda request: httpx.Response(404)).ok
+ 
+ 
+-def test_connection_error_is_down():
++def test_unknown_connection_error_is_down():
+     def fail(request):
+-        raise httpx.ConnectError("refused")
++        raise httpx.ConnectError("something odd")
+     result = run_check(fail)
+-    assert not result.ok and result.status_code is None and result.error == "ConnectError"
++    assert not result.ok and result.status_code is None and result.error == checker.CONNECTION_FAILED
++
++
++def raise_wrapped(cause: Exception):
++    """Raises a ConnectError caused by `cause`, the way httpx wraps real network errors."""
++    def handler(request):
++        raise httpx.ConnectError("All connection attempts failed") from cause
++    return handler
++
++
++def test_dns_failure_is_diagnosed():
++    error = socket.gaierror(-2, "Name or service not known")
++    assert run_check(raise_wrapped(error)).error == checker.DNS_FAILED
++
++
++def test_connection_refused_is_diagnosed():
++    error = ConnectionRefusedError(111, "Connect call failed")
++    assert run_check(raise_wrapped(error)).error == checker.CONNECTION_REFUSED
++
++
++def test_expired_certificate_is_diagnosed():
++    error = ssl.SSLCertVerificationError(1, "certificate verify failed: certificate has expired")
++    assert run_check(raise_wrapped(error)).error == checker.TLS_EXPIRED
++
++
++def test_invalid_certificate_is_diagnosed():
++    error = ssl.SSLCertVerificationError(1, "certificate verify failed: Hostname mismatch")
++    assert run_check(raise_wrapped(error)).error == checker.TLS_INVALID
++
++
++def test_connect_timeout_is_diagnosed():
++    def slow(request):
++        raise httpx.ConnectTimeout("no answer")
++    assert run_check(slow).error == checker.CONNECT_TIMEOUT
+ 
+ 
+ def test_timeout_is_down():
+diff --git a/app/tests/test_diagnosis.py b/app/tests/test_diagnosis.py
+new file mode 100644
+index 0000000..13d094d
+--- /dev/null
++++ b/app/tests/test_diagnosis.py
+@@ -0,0 +1,32 @@
++"""Tests for the rule-based diagnosis shown in emails, the API and the AI prompt."""
++from worker import checker
++from worker.alerts import Alert
++from worker.diagnosis import hint_for
++
++
++def test_every_checker_error_has_a_hint():
++    labels = [checker.DNS_FAILED, checker.CONNECTION_REFUSED, checker.TLS_EXPIRED, checker.TLS_INVALID,
++              checker.CONNECT_TIMEOUT, checker.READ_TIMEOUT, checker.CONNECTION_FAILED]
++    assert all(hint_for(label) for label in labels)
++
++
++def test_http_errors_get_specific_or_generic_hints():
++    assert "behind it" in hint_for("HTTP 502")
++    assert "logs" in hint_for("HTTP 599")  # unknown 5xx: generic server advice
++    assert "URL" in hint_for("HTTP 410")  # unknown 4xx: generic client advice
++
++
++def test_no_hint_for_unknown_or_empty_errors():
++    assert hint_for(None) is None
++    assert hint_for("SomethingNew") is None
++    assert hint_for("HTTP abc") is None
++
++
++def test_down_email_includes_the_hint():
++    alert = Alert("a@b.com", "Shop", "https://shop.example", went_down=True, reason=checker.DNS_FAILED)
++    assert "What to check:" in alert.body and "domain" in alert.body
++
++
++def test_recovery_email_has_no_hint():
++    alert = Alert("a@b.com", "Shop", "https://shop.example", went_down=False)
++    assert "What to check" not in alert.body
+diff --git a/app/worker/alerts.py b/app/worker/alerts.py
+index 3efc6b9..bdeca02 100644
+--- a/app/worker/alerts.py
++++ b/app/worker/alerts.py
+@@ -5,6 +5,7 @@ from dataclasses import dataclass
+ from email.message import EmailMessage
+ 
+ from core.config import settings
++from worker.diagnosis import hint_for
+ 
+ log = logging.getLogger("pulso.alerts")
+ 
+@@ -26,10 +27,12 @@ class Alert:
+     @property
+     def body(self) -> str:
+         if self.went_down:
++            hint = hint_for(self.reason)
+             return (
+                 f"Your monitor '{self.monitor_name}' is down.\n\n"
+-                f"URL: {self.url}\nReason: {self.reason or 'unknown'}\n\n"
+-                "We will email you again when it recovers.\n\n— Pulso"
++                f"URL: {self.url}\nReason: {self.reason or 'unknown'}\n"
++                + (f"What to check: {hint}\n" if hint else "")
++                + "\nWe will email you again when it recovers.\n\n— Pulso"
+             )
+         return f"Good news: your monitor '{self.monitor_name}' is back up.\n\nURL: {self.url}\n\n— Pulso"
+ 
+diff --git a/app/worker/checker.py b/app/worker/checker.py
+index cb59c66..bfa796d 100644
+--- a/app/worker/checker.py
++++ b/app/worker/checker.py
+@@ -1,4 +1,6 @@
+-"""Performs one HTTP check. Knows nothing about the database."""
++"""Performs one HTTP check and diagnoses why it failed. Knows nothing about the database."""
++import socket
++import ssl
+ import time
+ from dataclasses import dataclass
+ 
+@@ -6,6 +8,15 @@ import httpx
+ 
+ TIMEOUT_SECONDS = 10
+ 
++# Error labels saved in checks.error and incidents.cause. diagnosis.py explains each one.
++DNS_FAILED = "DNS lookup failed"
++CONNECTION_REFUSED = "Connection refused"
++TLS_EXPIRED = "TLS certificate expired"
++TLS_INVALID = "TLS certificate invalid"
++CONNECT_TIMEOUT = f"Connection timeout after {TIMEOUT_SECONDS} s"
++READ_TIMEOUT = f"Timeout after {TIMEOUT_SECONDS} s"
++CONNECTION_FAILED = "Connection failed"
++
+ 
+ @dataclass
+ class CheckResult:
+@@ -15,15 +26,40 @@ class CheckResult:
+     error: str | None
+ 
+ 
++def exception_chain(exc: BaseException):
++    """httpx wraps the real error (DNS, TLS, refused) several levels deep."""
++    seen = set()
++    while exc is not None and id(exc) not in seen:
++        seen.add(id(exc))
++        yield exc
++        exc = exc.__cause__ or exc.__context__
++
++
++def classify_error(exc: httpx.HTTPError) -> str:
++    if isinstance(exc, httpx.ConnectTimeout):
++        return CONNECT_TIMEOUT
++    if isinstance(exc, httpx.TimeoutException):
++        return READ_TIMEOUT
++    for err in exception_chain(exc):
++        if isinstance(err, socket.gaierror):
++            return DNS_FAILED
++        if isinstance(err, ssl.SSLCertVerificationError):
++            return TLS_EXPIRED if "expired" in str(err).lower() else TLS_INVALID
++        if isinstance(err, ssl.SSLError):
++            return TLS_INVALID
++        if isinstance(err, ConnectionRefusedError):
++            return CONNECTION_REFUSED
++    if isinstance(exc, httpx.ConnectError):
++        return CONNECTION_FAILED
++    return type(exc).__name__  # anything unexpected keeps its exception name
++
++
+ async def check_url(client: httpx.AsyncClient, url: str) -> CheckResult:
+     start = time.perf_counter()
+     try:
+         response = await client.get(url, timeout=TIMEOUT_SECONDS, follow_redirects=True)
+-    except httpx.TimeoutException:
+-        return CheckResult(ok=False, status_code=None, latency_ms=None, error=f"Timeout after {TIMEOUT_SECONDS} s")
+     except httpx.HTTPError as exc:
+-        # DNS failure, connection refused, TLS error...
+-        return CheckResult(ok=False, status_code=None, latency_ms=None, error=type(exc).__name__)
++        return CheckResult(ok=False, status_code=None, latency_ms=None, error=classify_error(exc))
+ 
+     latency_ms = int((time.perf_counter() - start) * 1000)
+     ok = response.status_code < 400  # 2xx and 3xx = up; 4xx and 5xx = down
+diff --git a/app/worker/diagnosis.py b/app/worker/diagnosis.py
+new file mode 100644
+index 0000000..bafab6a
+--- /dev/null
++++ b/app/worker/diagnosis.py
+@@ -0,0 +1,51 @@
++"""Turns a check error into a plain explanation and a suggested next step. No AI: fixed rules."""
++from worker import checker
++
++HINTS: dict[str, str] = {
++    checker.DNS_FAILED: "The domain name does not resolve. Check that the domain has not expired "
++                        "and that its DNS records point to your server.",
++    checker.CONNECTION_REFUSED: "The server is reachable but nothing is listening on that port. "
++                                "The app or web server is probably stopped: restart it.",
++    checker.TLS_EXPIRED: "The HTTPS certificate has expired. Renew it (for example with certbot) "
++                         "or check your proxy or CDN settings.",
++    checker.TLS_INVALID: "The HTTPS certificate is not valid for this domain. Check that the "
++                         "certificate matches the domain and includes the full chain.",
++    checker.CONNECT_TIMEOUT: "The server did not accept the connection in time. It may be down, "
++                             "overloaded, or blocked by a firewall.",
++    checker.READ_TIMEOUT: "The server accepted the connection but did not answer in time. "
++                          "The app is probably overloaded or stuck on a slow query.",
++    checker.CONNECTION_FAILED: "The connection could not be opened. Check that the server is "
++                               "online and reachable from the internet.",
++}
++
++HTTP_HINTS: dict[int, str] = {
++    500: "The app crashed while handling the request. Check the app logs for the error.",
++    502: "The proxy or load balancer is up, but the app behind it is not responding. "
++         "Restart the app and check its logs.",
++    503: "The service is unavailable: overloaded, starting up, or in maintenance.",
++    504: "The proxy timed out waiting for the app. The app is probably overloaded or stuck.",
++    401: "The page requires a login. Monitor a public URL instead.",
++    403: "The server refuses access. A firewall or bot protection may be blocking the checks.",
++    404: "The page was not found. The URL may have changed or been removed.",
++    429: "The server is rate limiting the checks. Increase the check interval.",
++}
++
++
++def hint_for(error: str | None) -> str | None:
++    """Returns a suggested next step for an error label, or None if there is no specific advice."""
++    if not error:
++        return None
++    if error in HINTS:
++        return HINTS[error]
++    if error.startswith("HTTP "):
++        try:
++            code = int(error.removeprefix("HTTP "))
++        except ValueError:
++            return None
++        if code in HTTP_HINTS:
++            return HTTP_HINTS[code]
++        if code >= 500:
++            return "The server returned an error. Check the app logs."
++        if code >= 400:
++            return "The server rejected the request. Check that the URL is correct and public."
++    return None
+diff --git a/app/worker/summary.py b/app/worker/summary.py
+index 941b4dd..0375cce 100644
+--- a/app/worker/summary.py
++++ b/app/worker/summary.py
+@@ -12,6 +12,7 @@ from typing import Protocol
+ import httpx
+ 
+ from core.config import settings
++from worker.diagnosis import hint_for
+ 
+ log = logging.getLogger("pulso.summary")
+ 
+@@ -49,6 +50,7 @@ def build_prompt(facts: IncidentFacts) -> str:
+         f"Resolved (UTC): {facts.resolved_at:%Y-%m-%d %H:%M}\n"
+         f"Duration: {facts.duration_seconds} seconds\n"
+         f"First error: {facts.cause or 'unknown'}\n"
++        f"Rule-based diagnosis: {hint_for(facts.cause) or 'none'}\n"
+         f"Failed checks by error:\n{error_lines}\n"
+         f"Latency before the incident: {facts.latency_before_ms or 'unknown'} ms\n"
+         f"Latency after recovery: {facts.latency_after_ms or 'unknown'} ms\n"

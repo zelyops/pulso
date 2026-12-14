@@ -16,6 +16,7 @@ class Alert:
     url: str
     went_down: bool  # True = down, False = recovered
     reason: str | None = None
+    incident_id: int | None = None  # set on recovery, used for the AI summary
 
     @property
     def subject(self) -> str:

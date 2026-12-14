@@ -65,3 +65,13 @@ class PublicStatus(BaseModel):
     slug: str
     branded: bool  # True = show "Powered by Pulso" (Free plan)
     monitors: list[PublicMonitor]
+
+
+class IncidentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    started_at: datetime
+    resolved_at: datetime | None
+    cause: str | None
+    ai_summary: str | None  # written by an AI model; the UI must label it as AI-generated
+    ai_summary_at: datetime | None

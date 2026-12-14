@@ -86,5 +86,8 @@ class Incident(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cause: Mapped[str | None] = mapped_column(Text)
+    # AI-generated text: always shown with an "AI-generated" label
+    ai_summary: Mapped[str | None] = mapped_column(Text)
+    ai_summary_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     monitor: Mapped[Monitor] = relationship(back_populates="incidents")

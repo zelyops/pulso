@@ -14,11 +14,14 @@ class PlanLimits:
     min_interval_seconds: int
     history_days: int
     branded_status_page: bool  # True = shows "Powered by Pulso"
+    ai_incident_summary: bool  # AI-written summary when an incident closes
 
 
 PLAN_LIMITS: dict[Plan, PlanLimits] = {
-    Plan.FREE: PlanLimits(max_monitors=5, min_interval_seconds=300, history_days=7, branded_status_page=True),
-    Plan.PRO: PlanLimits(max_monitors=50, min_interval_seconds=60, history_days=90, branded_status_page=False),
+    Plan.FREE: PlanLimits(max_monitors=5, min_interval_seconds=300, history_days=7, branded_status_page=True,
+                          ai_incident_summary=False),
+    Plan.PRO: PlanLimits(max_monitors=50, min_interval_seconds=60, history_days=90, branded_status_page=False,
+                         ai_incident_summary=True),
 }
 
 
