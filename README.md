@@ -126,10 +126,3 @@ The `prod` profile adds the `cloudflared` service, which only runs in production
 - **Backup upload returned `BucketNotFound` (404)** although authentication worked. Oracle returns 404 both for a missing bucket and for one you cannot access. Fixed by recreating the bucket with the exact name used in the IAM policy and the default namespace scope.
 
 More errors and how to fix them: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
-
-## Roadmap
-
-- [x] **Project 1 — Core:** app, plans, worker, alerts, tests, cloud deployment, backups
-- [ ] **Project 2 — Multi-region probes:** AWS Lambda checks from 3 regions; a site is down only if 2 of 3 agree
-- [ ] **Project 3 — GitOps platform:** Terraform, k3s, Helm and Argo CD
-- [ ] **Project 4 — DevSecOps and SRE:** CI/CD with security scanning, Prometheus/Grafana, SLOs and postmortems
