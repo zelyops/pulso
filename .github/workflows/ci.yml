@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # Dummy values from the example file; CI needs no real secrets
+      - name: Create .env
+        run: cp .env.example .env
+
+      - name: Build the app image
+        run: docker compose build api
+
+      # --no-deps: the unit tests never connect to the database
+      - name: Run tests
+        run: docker compose run --rm --no-deps api pytest -v -p no:cacheprovider

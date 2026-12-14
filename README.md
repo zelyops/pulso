@@ -1,5 +1,7 @@
 # Pulso
 
+[![CI](https://github.com/zelyops/pulso/actions/workflows/ci.yml/badge.svg)](https://github.com/zelyops/pulso/actions/workflows/ci.yml)
+
 **Uptime monitoring SaaS with Free and Pro plans.** Pulso checks your websites, records latency, and emails you when they go down and when they recover. Each user gets a public status page.
 
 **Live demo:** [pulso.steadyops.me](https://pulso.steadyops.me)
