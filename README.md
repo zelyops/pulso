@@ -68,6 +68,11 @@ Limits are enforced by the backend, which returns `402 Payment Required` when a 
 - Server: SSH with keys only (no passwords, no root login), automatic security updates, SSH restricted to one IP.
 - Backups authenticate with an Oracle **instance principal**: no cloud API keys are stored on the server.
 
+## Operations
+
+- **Structured logs:** in production every log line is a JSON object with an `event` field (`request`, `tick`, `monitor_down`, `alert`...), so they can be filtered with `jq` or shipped to any log platform. Each HTTP response carries an `X-Request-ID` that appears in the logs. Logs never contain emails, monitored URLs or secrets.
+- **Runbook:** [docs/RUNBOOK.md](docs/RUNBOOK.md) covers triage, reading the logs, the most likely failures, restoring from a backup and rolling back a deploy.
+
 ## Backups
 
 - `scripts/backup.sh` runs daily via cron: `pg_dump` → gzip → upload to a private Object Storage bucket. It refuses to upload an empty dump.
@@ -115,7 +120,7 @@ The `prod` profile adds the `cloudflared` service, which only runs in production
 | `app/tests/` | Unit tests (pytest) |
 | `app/migrations/` | Alembic migrations |
 | `scripts/` | Backup and restore-test scripts |
-| `docs/` | Troubleshooting guide and screenshots |
+| `docs/` | Production runbook, troubleshooting guide and screenshots |
 | `compose.yaml` | Services for local development and production |
 
 ## Problems I solved

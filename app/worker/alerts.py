@@ -38,7 +38,10 @@ class Alert:
 
 
 def send_alert(alert: Alert) -> None:
-    log.warning("%s | %s | %s", alert.subject, alert.url, alert.reason or "")
+    # No email address or URL in the logs: they are user data
+    fields = {"event": "alert", "kind": "down" if alert.went_down else "recovered",
+              "monitor": alert.monitor_name, "reason": alert.reason, "email_enabled": settings.email_enabled}
+    log.info("Alert %s", alert.subject, extra=fields)
     if not settings.email_enabled:
         return
 
@@ -55,4 +58,4 @@ def send_alert(alert: Alert) -> None:
             smtp.send_message(msg)
     except (smtplib.SMTPException, OSError):
         # A failed email must not stop the worker
-        log.exception("Could not send email to %s", alert.to)
+        log.exception("Could not send alert email", extra={"event": "alert_failed", "monitor": alert.monitor_name})

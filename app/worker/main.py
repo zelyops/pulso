@@ -4,6 +4,7 @@ Run with: python -m worker.main
 """
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -11,6 +12,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from core.db import SessionLocal
+from core.logging import setup_logging
 from core.models import Check, Incident, Monitor, User
 from core.plans import PLAN_LIMITS, limits_for
 from worker.alerts import Alert, send_alert
@@ -22,8 +24,6 @@ TICK_SECONDS = 15  # how often we look for due monitors
 MAX_CONCURRENT_CHECKS = 20  # limits simultaneous HTTP requests
 CLEANUP_EVERY = timedelta(hours=1)
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-logging.getLogger("httpx").setLevel(logging.WARNING)  # hides one log line per HTTP request
 log = logging.getLogger("pulso.worker")
 
 
@@ -59,6 +59,8 @@ def record_result(db: Session, monitor: Monitor, result: CheckResult) -> Alert |
 
     if transition == Transition.WENT_DOWN:
         db.add(Incident(monitor_id=monitor.id, cause=result.error))
+        log.warning("Monitor went down", extra={"event": "monitor_down", "monitor_id": monitor.id,
+                                                "error": result.error})
         return Alert(monitor.user.email, monitor.name, monitor.url, went_down=True, reason=result.error)
     if transition == Transition.RECOVERED:
         open_incident = db.scalar(
@@ -66,6 +68,12 @@ def record_result(db: Session, monitor: Monitor, result: CheckResult) -> Alert |
         )
         if open_incident:
             open_incident.resolved_at = now()
+        log.info("Monitor recovered", extra={
+            "event": "monitor_recovered", "monitor_id": monitor.id,
+            "incident_id": open_incident.id if open_incident else None,
+            "down_seconds": int((open_incident.resolved_at - open_incident.started_at).total_seconds())
+            if open_incident else None,
+        })
         return Alert(
             monitor.user.email, monitor.name, monitor.url, went_down=False,
             incident_id=open_incident.id if open_incident else None,
@@ -119,22 +127,25 @@ async def add_ai_summary(provider: SummaryProvider, incident_id: int) -> None:
         incident = db.get(Incident, incident_id)
         incident.ai_summary, incident.ai_summary_at = summary, now()
         db.commit()
-    log.info("AI summary saved for incident %d", incident_id)
+    log.info("AI summary saved", extra={"event": "ai_summary_saved", "incident_id": incident_id})
 
 
 def cleanup_old_checks(db: Session) -> None:
     """Deletes checks older than each plan's history limit."""
+    deleted = 0
     for plan, limits in PLAN_LIMITS.items():
         cutoff = now() - timedelta(days=limits.history_days)
         user_monitors = select(Monitor.id).join(User).where(User.plan == plan)
-        db.execute(delete(Check).where(Check.monitor_id.in_(user_monitors), Check.checked_at < cutoff))
+        result = db.execute(delete(Check).where(Check.monitor_id.in_(user_monitors), Check.checked_at < cutoff))
+        deleted += result.rowcount
     db.commit()
-    log.info("Old checks cleaned up")
+    log.info("Old checks cleaned up", extra={"event": "cleanup", "deleted_checks": deleted})
 
 
 async def run_tick(
     client: httpx.AsyncClient, semaphore: asyncio.Semaphore, provider: SummaryProvider | None = None
 ) -> None:
+    started = time.perf_counter()
     with SessionLocal() as db:
         monitors = due_monitors(db)
         if not monitors:
@@ -148,7 +159,10 @@ async def run_tick(
         results = await asyncio.gather(*(limited_check(m) for m in monitors))
         alerts = [record_result(db, m, r) for m, r in zip(monitors, results)]
         db.commit()  # save first: an email never announces something that was not stored
-        log.info("Checked %d monitor(s)", len(monitors))
+        log.info("Tick done", extra={
+            "event": "tick", "checked": len(monitors), "failed": sum(not r.ok for r in results),
+            "duration_ms": int((time.perf_counter() - started) * 1000),
+        })
 
     for alert in filter(None, alerts):
         # SMTP is blocking, so it runs in a thread to keep the event loop free
@@ -158,13 +172,15 @@ async def run_tick(
 
 
 async def main() -> None:
-    log.info("Worker started")
+    setup_logging()
+    log.info("Worker started", extra={"event": "worker_started"})
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHECKS)
     last_cleanup = now() - CLEANUP_EVERY
     headers = {"User-Agent": "PulsoMonitor/0.1"}
     async with httpx.AsyncClient(headers=headers) as client, httpx.AsyncClient() as ai_client:
         provider = provider_from_settings(ai_client)
-        log.info("AI incident summaries %s", "enabled" if provider else "disabled (no GEMINI_API_KEY)")
+        log.info("AI incident summaries %s", "enabled" if provider else "disabled (no GEMINI_API_KEY)",
+                 extra={"event": "ai_config", "ai_enabled": provider is not None})
         while True:
             try:
                 await run_tick(client, semaphore, provider)
@@ -174,7 +190,7 @@ async def main() -> None:
                     last_cleanup = now()
             except Exception:
                 # One bad tick must not kill the worker
-                log.exception("Tick failed")
+                log.exception("Tick failed", extra={"event": "tick_failed"})
             await asyncio.sleep(TICK_SECONDS)
 
 

@@ -106,5 +106,5 @@ async def summarize_incident(provider: SummaryProvider, facts: IncidentFacts) ->
     try:
         return clean_summary(await provider.summarize(build_prompt(facts)))
     except (httpx.HTTPError, KeyError, IndexError, ValueError):
-        log.exception("AI summary failed for monitor '%s'", facts.monitor_name)
+        log.exception("AI summary failed", extra={"event": "ai_summary_failed", "monitor": facts.monitor_name})
         return None
