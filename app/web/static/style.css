@@ -121,6 +121,21 @@ label { display: block; font-size: .78rem; font-weight: 600; text-transform: upp
 .table .actions { text-align: right; white-space: nowrap; }
 .table tr.paused td { opacity: .5; }
 .empty { padding: 48px 12px; text-align: center; color: var(--muted); }
+.table .cause { font-family: var(--mono); font-size: .78rem; font-weight: 700; color: var(--down); margin-top: 6px; }
+.table .hint { font-size: .82rem; color: var(--muted); margin-top: 2px; max-width: 60ch; }
+
+/* ---------- Incident history ---------- */
+.table tr.incidents-row td { background: var(--surface); padding: 6px 12px 14px; }
+.table tr.incidents-row:hover td { background: var(--surface); }
+.incidents { list-style: none; margin: 0; padding: 0; }
+.incident { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.incident:last-child { border-bottom: 0; }
+.incident-head { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: .85rem; }
+.ai-summary { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--link); background: var(--bg);
+  font-size: .88rem; max-width: 75ch; }
+.ai-summary.locked { border-left-color: var(--line); color: var(--muted); }
+.ai-badge { display: inline-block; margin-right: 8px; font-family: var(--mono); font-size: .68rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .06em; color: var(--link); }
 
 /* ---------- Login ---------- */
 .auth-page { min-height: 100vh; display: grid; grid-template-columns: 1fr 1fr; }

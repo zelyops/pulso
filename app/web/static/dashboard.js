@@ -4,6 +4,7 @@ const errorBox = document.getElementById("error");
 const upgradeBox = document.getElementById("upgrade");
 const STATUS_LABEL = { up: "Up", down: "Down", unknown: "Pending" };
 let user = null;
+const openIncidents = new Set(); // monitors whose incident history is expanded (kept across refreshes)
 
 function showUpgrade(message) {
   document.getElementById("upgrade-text").textContent = message;
@@ -55,18 +56,69 @@ function renderMonitors(monitors) {
   list.innerHTML = monitors.map((m) => `
     <tr class="${m.is_active ? "" : "paused"}">
       <td><span class="pill ${m.status}">${m.is_active ? STATUS_LABEL[m.status] : "Paused"}</span></td>
-      <td><div class="name">${esc(m.name)}</div><div class="url">${esc(m.url)}</div></td>
+      <td>
+        <div class="name">${esc(m.name)}</div><div class="url">${esc(m.url)}</div>
+        ${m.last_error ? `<div class="cause">${esc(m.last_error)}</div>` : ""}
+        ${m.hint ? `<div class="hint">${esc(m.hint)}</div>` : ""}
+      </td>
       <td class="num hide-sm">${formatInterval(m.interval_seconds)}</td>
       <td class="num">${m.uptime_24h != null ? m.uptime_24h + "%" : "–"}</td>
       <td class="num hide-sm">${m.last_latency_ms != null ? m.last_latency_ms + " ms" : "–"}</td>
       <td class="num hide-sm muted">${timeAgo(m.last_checked_at)}</td>
       <td class="actions">
+        <button class="link" data-action="incidents" data-id="${m.id}" type="button"
+          aria-expanded="${openIncidents.has(m.id)}">Incidents</button>
         <button class="link" data-action="toggle" data-id="${m.id}" data-active="${m.is_active}" type="button">
           ${m.is_active ? "Pause" : "Resume"}</button>
         <button class="link danger" data-action="delete" data-id="${m.id}" type="button"
           aria-label="Delete ${esc(m.name)}">Delete</button>
       </td>
-    </tr>`).join("");
+    </tr>
+    ${openIncidents.has(m.id) ? `<tr class="incidents-row"><td colspan="7" id="incidents-${m.id}">
+      <p class="muted">Loading incidents…</p></td></tr>` : ""}`).join("");
+  openIncidents.forEach(loadIncidents);
+}
+
+function formatDuration(seconds) {
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  const h = Math.floor(seconds / 3600);
+  return `${h} h ${Math.round((seconds % 3600) / 60)} min`;
+}
+
+function renderIncident(i) {
+  const end = i.resolved_at ? new Date(i.resolved_at) : new Date();
+  const duration = formatDuration(Math.floor((end - new Date(i.started_at)) / 1000));
+  let summary = "";
+  if (i.ai_summary) {
+    summary = `<div class="ai-summary"><span class="ai-badge">AI-generated</span>${esc(i.ai_summary)}</div>`;
+  } else if (i.resolved_at && user.plan !== "pro") {
+    summary = `<div class="ai-summary locked">AI incident summaries are available on the Pro plan.</div>`;
+  }
+  return `
+    <li class="incident">
+      <div class="incident-head">
+        <span class="pill ${i.resolved_at ? "up" : "down"}">${i.resolved_at ? "Resolved" : "Ongoing"}</span>
+        <span class="mono">${new Date(i.started_at).toLocaleString()}</span>
+        <span class="muted mono">${duration}</span>
+      </div>
+      <div class="cause">${esc(i.cause || "Unknown cause")}</div>
+      ${i.hint ? `<div class="hint">${esc(i.hint)}</div>` : ""}
+      ${summary}
+    </li>`;
+}
+
+async function loadIncidents(id) {
+  try {
+    const incidents = await api(`/monitors/${id}/incidents`);
+    const cell = document.getElementById(`incidents-${id}`);
+    if (!cell) return; // the panel was closed while loading
+    cell.innerHTML = incidents.length
+      ? `<ul class="incidents">${incidents.map(renderIncident).join("")}</ul>`
+      : `<p class="muted">No incidents. This monitor has not gone down yet.</p>`;
+  } catch (err) {
+    handleError(err);
+  }
 }
 
 async function load() {
@@ -107,10 +159,15 @@ document.getElementById("add-form").addEventListener("submit", async (event) => 
 list.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
-  const id = button.dataset.id;
+  const id = Number(button.dataset.id);
+  if (button.dataset.action === "incidents") {
+    openIncidents.has(id) ? openIncidents.delete(id) : openIncidents.add(id);
+    return load();
+  }
   try {
     if (button.dataset.action === "delete") {
       if (!confirm("Delete this monitor and its history?")) return;
+      openIncidents.delete(id);
       await api(`/monitors/${id}`, { method: "DELETE" });
     } else {
       await api(`/monitors/${id}`, { method: "PATCH", body: { is_active: button.dataset.active !== "true" } });
