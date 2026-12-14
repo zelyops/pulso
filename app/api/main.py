@@ -2,13 +2,14 @@
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Response, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
 from api import routes_auth, routes_monitors, routes_public
+from api.pages import page
 from core.config import settings
 from core.db import get_db
 
@@ -57,16 +58,16 @@ def home() -> RedirectResponse:
 
 
 @app.get("/login", include_in_schema=False)
-def login_page() -> FileResponse:
-    return FileResponse(WEB_DIR / "login.html")
+def login_page() -> HTMLResponse:
+    return page("login.html")
 
 
 @app.get("/dashboard", include_in_schema=False)
-def dashboard_page() -> FileResponse:
-    return FileResponse(WEB_DIR / "dashboard.html")
+def dashboard_page() -> HTMLResponse:
+    return page("dashboard.html")
 
 
 @app.get("/s/{slug}", include_in_schema=False)
-def status_page(slug: str) -> FileResponse:
+def status_page(slug: str) -> HTMLResponse:
     # The page reads the slug from its own URL and calls /public/status/{slug}
-    return FileResponse(WEB_DIR / "status.html")
+    return page("status.html")
