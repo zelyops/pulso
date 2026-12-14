@@ -1,5 +1,5 @@
 """Shapes of the data going in and out of the API (validated by Pydantic)."""
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl
 
@@ -78,3 +78,26 @@ class IncidentOut(BaseModel):
     hint: str | None = None  # suggested next step for cause (rule-based, not AI)
     ai_summary: str | None  # written by an AI model; the UI must label it as AI-generated
     ai_summary_at: datetime | None
+
+
+class DailyStatsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    day: date
+    checks: int
+    uptime_pct: float | None
+    p95_latency_ms: float | None
+    rolling_7d_uptime_pct: float | None
+
+
+class AnalyticsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    days: int
+    checks: int
+    uptime_pct: float | None
+    p95_latency_ms: float | None
+    incidents: int
+    mttr_seconds: float | None
+    longest_incident_seconds: float | None
+    sla_target_pct: float
+    sla_breach_days: int
+    daily: list[DailyStatsOut]

@@ -67,7 +67,7 @@ function renderMonitors(monitors) {
       <td class="num hide-sm muted">${timeAgo(m.last_checked_at)}</td>
       <td class="actions">
         <button class="link" data-action="incidents" data-id="${m.id}" type="button"
-          aria-expanded="${openIncidents.has(m.id)}">Incidents</button>
+          aria-expanded="${openIncidents.has(m.id)}">Details</button>
         <button class="link" data-action="toggle" data-id="${m.id}" data-active="${m.is_active}" type="button">
           ${m.is_active ? "Pause" : "Resume"}</button>
         <button class="link danger" data-action="delete" data-id="${m.id}" type="button"
@@ -75,7 +75,7 @@ function renderMonitors(monitors) {
       </td>
     </tr>
     ${openIncidents.has(m.id) ? `<tr class="incidents-row"><td colspan="7" id="incidents-${m.id}">
-      <p class="muted">Loading incidents…</p></td></tr>` : ""}`).join("");
+      <p class="muted">Loading…</p></td></tr>` : ""}`).join("");
   openIncidents.forEach(loadIncidents);
 }
 
@@ -108,14 +108,43 @@ function renderIncident(i) {
     </li>`;
 }
 
+const fmt = (value, unit = "", digits = 0) => (value == null ? "–" : `${Number(value).toFixed(digits)}${unit}`);
+
+function renderAnalytics(a) {
+  const tiles = [
+    [`Uptime ${a.days}d`, fmt(a.uptime_pct, "%", 2)],
+    ["p95 latency", fmt(a.p95_latency_ms, " ms")],
+    ["Incidents", a.incidents],
+    ["MTTR", a.mttr_seconds == null ? "–" : formatDuration(Math.round(a.mttr_seconds))],
+    [`Days below ${a.sla_target_pct}%`, a.sla_breach_days],
+  ];
+  const bars = a.daily.map((d) => {
+    const state = d.uptime_pct == null ? "none" : d.uptime_pct >= a.sla_target_pct ? "ok" : "bad";
+    const label = d.uptime_pct == null
+      ? `${d.day}: no data`
+      : `${d.day}: ${d.uptime_pct}% uptime, p95 ${fmt(d.p95_latency_ms, " ms")}, ${d.checks} checks`;
+    return `<span class="bar ${state}" title="${esc(label)}"></span>`;
+  }).join("");
+  return `
+    <div class="analytics">
+      <div class="mini-stats">${tiles.map(([label, value]) =>
+        `<div><div class="value">${value}</div><div class="label">${label}</div></div>`).join("")}</div>
+      <div class="bars" aria-label="Daily uptime, last ${a.days} days (UTC)">${bars}</div>
+      <div class="bars-legend muted"><span>${a.daily[0].day}</span><span>Daily uptime (UTC) · hover a bar</span><span>Today</span></div>
+    </div>`;
+}
+
 async function loadIncidents(id) {
   try {
-    const incidents = await api(`/monitors/${id}/incidents`);
+    const [analytics, incidents] = await Promise.all([
+      api(`/monitors/${id}/analytics`),
+      api(`/monitors/${id}/incidents`),
+    ]);
     const cell = document.getElementById(`incidents-${id}`);
     if (!cell) return; // the panel was closed while loading
-    cell.innerHTML = incidents.length
-      ? `<ul class="incidents">${incidents.map(renderIncident).join("")}</ul>`
-      : `<p class="muted">No incidents. This monitor has not gone down yet.</p>`;
+    cell.innerHTML = renderAnalytics(analytics) + (incidents.length
+      ? `<h3 class="panel-title">Incidents</h3><ul class="incidents">${incidents.map(renderIncident).join("")}</ul>`
+      : `<p class="muted">No incidents. This monitor has not gone down yet.</p>`);
   } catch (err) {
     handleError(err);
   }

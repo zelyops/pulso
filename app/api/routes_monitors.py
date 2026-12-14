@@ -1,9 +1,10 @@
 """Monitor CRUD. Plan limits are enforced here, never only in the frontend."""
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from api.schemas import IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
+from api.analytics import monitor_analytics
+from api.schemas import AnalyticsOut, IncidentOut, MonitorIn, MonitorOut, MonitorUpdate
 from api.security import get_current_user
 from api.stats import last_error, monitor_stats
 from core.db import get_db
@@ -91,3 +92,20 @@ def list_incidents(
         select(Incident).where(Incident.monitor_id == monitor.id).order_by(Incident.started_at.desc()).limit(20)
     ).all()
     return [IncidentOut.model_validate(i).model_copy(update={"hint": hint_for(i.cause)}) for i in incidents]
+
+
+@router.get("/{monitor_id}/analytics", response_model=AnalyticsOut)
+def get_analytics(
+    monitor_id: int,
+    days: int | None = Query(default=None, ge=1, le=90),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AnalyticsOut:
+    """Uptime, p95 latency, MTTR and SLA breaches. The period is limited by the plan's history."""
+    monitor = get_own_monitor(monitor_id, user, db)
+    history = limits_for(user.plan).history_days
+    if days is None:
+        days = min(30, history)
+    if days > history:
+        raise HTTPException(UPGRADE, f"Your plan keeps {history} days of history. Upgrade to Pro.")
+    return AnalyticsOut.model_validate(monitor_analytics(db, monitor.id, days))

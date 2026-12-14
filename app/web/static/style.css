@@ -124,6 +124,21 @@ label { display: block; font-size: .78rem; font-weight: 600; text-transform: upp
 .table .cause { font-family: var(--mono); font-size: .78rem; font-weight: 700; color: var(--down); margin-top: 6px; }
 .table .hint { font-size: .82rem; color: var(--muted); margin-top: 2px; max-width: 60ch; }
 
+/* ---------- Monitor details: analytics ---------- */
+.analytics { padding: 10px 0 6px; }
+.mini-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: var(--line);
+  border: 1px solid var(--line); border-radius: var(--radius); }
+.mini-stats > div { background: var(--bg); padding: 10px 12px; }
+.mini-stats .value { font-family: var(--mono); font-size: 1.1rem; font-weight: 700; }
+.mini-stats .label { font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.bars { display: flex; gap: 2px; height: 32px; margin-top: 14px; }
+.bar { flex: 1; border-radius: 1px; background: var(--line); }
+.bar.ok { background: var(--up); }
+.bar.bad { background: var(--down); }
+.bars-legend { display: flex; justify-content: space-between; font-family: var(--mono); font-size: .7rem; margin-top: 6px; }
+.panel-title { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 18px 0 0; }
+@media (max-width: 820px) { .mini-stats { grid-template-columns: repeat(2, 1fr); } }
+
 /* ---------- Incident history ---------- */
 .table tr.incidents-row td { background: var(--surface); padding: 6px 12px 14px; }
 .table tr.incidents-row:hover td { background: var(--surface); }

@@ -21,6 +21,6 @@ jobs:
       - name: Build the app image
         run: docker compose build api
 
-      # --no-deps: the unit tests never connect to the database
+      # Starts PostgreSQL too: integration tests run against a real database
       - name: Run tests
-        run: docker compose run --rm --no-deps api pytest -v -p no:cacheprovider
+        run: docker compose run --rm api pytest -v -p no:cacheprovider
