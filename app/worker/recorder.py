@@ -56,6 +56,8 @@ def process_event(db: Session, event_id: str, event: CheckEvent) -> Alert | None
         db.add(Incident(monitor_id=monitor.id, started_at=event.checked_at, cause=event.error))
         log.warning("Monitor went down", extra={"event": "monitor_down", "monitor_id": monitor.id,
                                                 "error": event.error})
+        if not monitor.user.alerts_enabled:
+            return None  # incident is saved; we only skip the email
         return Alert(monitor.user.email, monitor.name, monitor.url, went_down=True, reason=event.error)
     if transition == Transition.RECOVERED:
         open_incident = db.scalar(
@@ -69,6 +71,8 @@ def process_event(db: Session, event_id: str, event: CheckEvent) -> Alert | None
             "down_seconds": int((open_incident.resolved_at - open_incident.started_at).total_seconds())
             if open_incident else None,
         })
+        if not monitor.user.alerts_enabled:
+            return None  # incident is closed; we only skip the email
         return Alert(
             monitor.user.email, monitor.name, monitor.url, went_down=False,
             incident_id=open_incident.id if open_incident else None,

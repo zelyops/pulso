@@ -1,3 +1,5 @@
+import sqlalchemy as sa
+
 """Pulso tables: users, monitors, checks and incidents."""
 from datetime import datetime
 from enum import StrEnum
@@ -31,10 +33,11 @@ class User(Base):
     status_slug: Mapped[str] = mapped_column(String(50), unique=True)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    alerts_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.true())
 
     monitors: Mapped[list["Monitor"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-
-
+    alerts_enabled: Mapped[bool] = mapped_column(default=True, server_default=sa.true())
+    
 class Monitor(Base):
     __tablename__ = "monitors"
 
